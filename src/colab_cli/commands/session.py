@@ -114,6 +114,66 @@ def resolve_runtime_options(
     return variant, accelerator, shape
 
 
+def session_state_from_assign_response(
+    name: str,
+    res,
+    requested_variant: Variant,
+    requested_accelerator: Accelerator,
+    requested_shape: Optional[Shape],
+) -> SessionState:
+    if isinstance(res, PostAssignmentResponse):
+        token = res.runtime_proxy_info.token
+        url = res.runtime_proxy_info.url
+        endpoint = res.endpoint
+    else:
+        token = (
+            res.runtime_proxy_info.token
+            if hasattr(res, "runtime_proxy_info")
+            else getattr(res, "runtime_proxy_token", "")
+        )
+        url = res.runtime_proxy_info.url if hasattr(res, "runtime_proxy_info") else ""
+        endpoint = res.endpoint
+
+    res_variant = getattr(res, "variant", None)
+    res_accelerator = getattr(res, "accelerator", None)
+    res_shape = getattr(res, "machine_shape", None)
+
+    actual_variant = (
+        res_variant.name
+        if isinstance(res_variant, AssignmentVariant)
+        else requested_variant.value
+    )
+    actual_accelerator = (
+        res_accelerator.value
+        if isinstance(res_accelerator, Accelerator)
+        else requested_accelerator.value
+    )
+    actual_shape = (
+        res_shape.name
+        if isinstance(res_shape, Shape)
+        else (
+            Shape.HIGH_RAM.name
+            if requested_shape == Shape.HIGH_RAM
+            else Shape.STANDARD.name
+        )
+    )
+
+    return SessionState(
+        name=name,
+        token=token,
+        url=url,
+        endpoint=endpoint,
+        token_expires_at=(
+            res.runtime_proxy_info.expires_at()
+            if hasattr(res, "runtime_proxy_info")
+            else None
+        ),
+        variant=actual_variant,
+        accelerator=actual_accelerator,
+        machine_shape=actual_shape,
+    )
+
+
 def _format_runtime_spec(
     accelerator: str, variant: str, machine_shape: Optional[Shape]
 ) -> str:
@@ -134,13 +194,19 @@ def _extract_actual_runtime(
     expected_variant: Variant,
     expected_accelerator: Accelerator,
 ) -> Optional[tuple[AssignmentVariant, Accelerator, Optional[Shape]]]:
-    if isinstance(res, PostAssignmentResponse):
+    res_variant = getattr(res, "variant", None)
+    res_accelerator = getattr(res, "accelerator", None)
+    res_shape = getattr(res, "machine_shape", None)
+    if isinstance(res_variant, AssignmentVariant) and isinstance(
+        res_accelerator, Accelerator
+    ):
+        has_shape = isinstance(res_shape, Shape)
         if (
-            res.variant.name != expected_variant.value
-            or res.accelerator != expected_accelerator
-            or res.machine_shape is not None
+            res_variant.name != expected_variant.value
+            or res_accelerator != expected_accelerator
+            or has_shape
         ):
-            return res.variant, res.accelerator, res.machine_shape
+            return res_variant, res_accelerator, res_shape if has_shape else None
 
     for assignment in client.list_assignments():
         if assignment.endpoint == endpoint:
@@ -195,6 +261,19 @@ def _verify_created_session(
         raise typer.Exit(code=1)
 
     actual_variant, actual_accelerator, actual_shape = actual
+    updated = False
+    if session_state.variant != actual_variant.name:
+        session_state.variant = actual_variant.name
+        updated = True
+    if session_state.accelerator != actual_accelerator.value:
+        session_state.accelerator = actual_accelerator.value
+        updated = True
+    if actual_shape is not None and session_state.machine_shape != actual_shape.name:
+        session_state.machine_shape = actual_shape.name
+        updated = True
+    if updated:
+        state.store.add(session_state)
+
     if (
         actual_variant.name != expected_variant.value
         or actual_accelerator != expected_accelerator
@@ -316,46 +395,16 @@ def new(
             raise typer.Exit(code=1)
         raise
 
-    if isinstance(res, PostAssignmentResponse):
-        token = res.runtime_proxy_info.token
-        url = res.runtime_proxy_info.url
-        endpoint = res.endpoint
-    else:
-        token = (
-            res.runtime_proxy_info.token
-            if hasattr(res, "runtime_proxy_info")
-            else getattr(res, "runtime_proxy_token", "")
-        )
-        url = res.runtime_proxy_info.url if hasattr(res, "runtime_proxy_info") else ""
-        endpoint = res.endpoint
-
-    # Importing locally to avoid a top-level circular import via auth.
-
-    s = SessionState(
-        name=name,
-        token=token,
-        url=url,
-        endpoint=endpoint,
-        token_expires_at=(
-            res.runtime_proxy_info.expires_at()
-            if hasattr(res, "runtime_proxy_info")
-            else None
-        ),
-        variant=variant.value,
-        accelerator=accelerator.value,
-        machine_shape=(
-            Shape.HIGH_RAM.name if shape == Shape.HIGH_RAM else Shape.STANDARD.name
-        ),
-    )
+    s = session_state_from_assign_response(name, res, variant, accelerator, shape)
 
     state.store.add(s)
     state.history.log_event(
         name,
         "session_created",
         {
-            "endpoint": endpoint,
-            "variant": variant.value,
-            "accelerator": accelerator.value,
+            "endpoint": s.endpoint,
+            "variant": s.variant,
+            "accelerator": s.accelerator,
             "machine_shape": s.machine_shape,
         },
     )

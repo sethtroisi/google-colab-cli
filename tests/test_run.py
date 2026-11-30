@@ -140,6 +140,53 @@ def test_run_high_mem_passes_shape_to_assign(
     assert persisted["s"].machine_shape == "HIGH_RAM"
 
 
+def test_run_persists_server_runtime_info_over_requested_flags(
+    mock_client,
+    mock_store,
+    mock_runtime_class,
+    mock_common_state,
+    script_path,
+):
+    mock_client.assign.return_value = PostAssignmentResponse.model_validate(
+        {
+            "endpoint": "ep-run",
+            "variant": 1,
+            "accelerator": "T4",
+            "machineShape": 0,
+            "runtimeProxyInfo": {
+                "token": "tok",
+                "tokenExpiresInSeconds": 3600,
+                "url": "http://runtime",
+            },
+        }
+    )
+    mock_runtime_class.return_value.execute_code.return_value = []
+
+    persisted = {}
+    mock_store.add.side_effect = lambda s: persisted.__setitem__("s", s)
+    mock_store.get.side_effect = lambda name: persisted.get("s")
+
+    result = runner.invoke(
+        app, ["run", "-s", "run-s", "--gpu", "A100", "--high-mem", str(script_path)]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert persisted["s"].variant == "GPU"
+    assert persisted["s"].accelerator == "T4"
+    assert persisted["s"].machine_shape == "STANDARD"
+    mock_common_state.history.log_event.assert_any_call(
+        "run-s",
+        "session_created",
+        {
+            "endpoint": "ep-run",
+            "variant": "GPU",
+            "accelerator": "T4",
+            "machine_shape": "STANDARD",
+            "via": "run",
+        },
+    )
+
+
 # ---------------------------------------------------------------------------
 # Allocation errors
 # ---------------------------------------------------------------------------

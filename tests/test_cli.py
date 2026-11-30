@@ -738,6 +738,104 @@ def test_cli_new_verify_unassign_failure_still_exits_1_and_keeps_local_state(
     mock_store.remove.assert_not_called()
 
 
+def test_cli_new_persists_server_runtime_info_over_requested_flags(
+    mock_client, mock_store, mock_history
+):
+    mock_client.assign.return_value = _make_post_response(
+        endpoint="ep-actual",
+        variant=AssignmentVariant.GPU,
+        accelerator=Accelerator.T4,
+        machine_shape=Shape.STANDARD,
+    )
+
+    result = runner.invoke(
+        app, ["new", "-s", "actual-sess", "--gpu", "A100", "--high-mem"]
+    )
+
+    assert result.exit_code == 0, result.output
+    added_state = mock_store.add.call_args[0][0]
+    assert added_state.variant == "GPU"
+    assert added_state.accelerator == "T4"
+    assert added_state.machine_shape == "STANDARD"
+    mock_history.log_event.assert_called_once_with(
+        "actual-sess",
+        "session_created",
+        {
+            "endpoint": "ep-actual",
+            "variant": "GPU",
+            "accelerator": "T4",
+            "machine_shape": "STANDARD",
+        },
+    )
+
+
+def test_cli_new_persists_server_runtime_info_from_recovered_assignment(
+    mock_client, mock_store, mock_history
+):
+    mock_client.assign.return_value = Assignment.model_validate(
+        {
+            "endpoint": "ep-rec",
+            "variant": 0,
+            "accelerator": "NONE",
+            "machineShape": 0,
+            "runtimeProxyInfo": {
+                "token": "t1",
+                "tokenExpiresInSeconds": 3600,
+                "url": "https://u1",
+            },
+        }
+    )
+
+    result = runner.invoke(
+        app, ["new", "-s", "rec-actual", "--gpu", "A100", "--high-mem"]
+    )
+
+    assert result.exit_code == 0, result.output
+    added_state = mock_store.add.call_args[0][0]
+    assert added_state.variant == "DEFAULT"
+    assert added_state.accelerator == "NONE"
+    assert added_state.machine_shape == "STANDARD"
+    mock_history.log_event.assert_called_once_with(
+        "rec-actual",
+        "session_created",
+        {
+            "endpoint": "ep-rec",
+            "variant": "DEFAULT",
+            "accelerator": "NONE",
+            "machine_shape": "STANDARD",
+        },
+    )
+
+
+def test_cli_new_verify_uses_recovered_assignment_fields_without_list_call(
+    mock_client, mock_store
+):
+    mock_client.assign.return_value = Assignment.model_validate(
+        {
+            "endpoint": "ep-rec-v",
+            "variant": 1,
+            "accelerator": "T4",
+            "machineShape": 1,
+            "runtimeProxyInfo": {
+                "token": "t1",
+                "tokenExpiresInSeconds": 3600,
+                "url": "https://u1",
+            },
+        }
+    )
+
+    result = runner.invoke(
+        app, ["new", "-s", "rec-v", "--gpu", "T4", "--high-mem", "-v"]
+    )
+
+    assert result.exit_code == 0, result.output
+    mock_client.list_assignments.assert_not_called()
+    added_state = mock_store.add.call_args[0][0]
+    assert added_state.variant == "GPU"
+    assert added_state.accelerator == "T4"
+    assert added_state.machine_shape == "HIGH_RAM"
+
+
 def test_cli_help():
     result = runner.invoke(app, ["--help"])
     assert result.exit_code == 0

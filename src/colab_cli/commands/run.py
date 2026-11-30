@@ -42,8 +42,6 @@ from colab_cli.client import (
     Accelerator,
     ColabRequestError,
     HIGH_MEM_ONLY_ACCELERATORS,
-    PostAssignmentResponse,
-    Shape,
     TooManyAssignmentsError,
 )
 from colab_cli.commands.execution import (
@@ -56,6 +54,7 @@ from colab_cli.commands.session import (
     GPU_ACCELERATORS,
     TPU_ACCELERATORS,
     resolve_runtime_options,
+    session_state_from_assign_response,
 )
 from colab_cli.runtime import ColabRuntime
 from colab_cli.state import SessionState
@@ -283,44 +282,16 @@ def run_command(
             raise typer.Exit(code=1)
         raise
 
-    if isinstance(res, PostAssignmentResponse):
-        token = res.runtime_proxy_info.token
-        url = res.runtime_proxy_info.url
-        endpoint = res.endpoint
-    else:
-        token = (
-            res.runtime_proxy_info.token
-            if hasattr(res, "runtime_proxy_info")
-            else getattr(res, "runtime_proxy_token", "")
-        )
-        url = res.runtime_proxy_info.url if hasattr(res, "runtime_proxy_info") else ""
-        endpoint = res.endpoint
-
-    s = SessionState(
-        name=name,
-        token=token,
-        url=url,
-        endpoint=endpoint,
-        token_expires_at=(
-            res.runtime_proxy_info.expires_at()
-            if hasattr(res, "runtime_proxy_info")
-            else None
-        ),
-        variant=variant.value,
-        accelerator=accelerator.value,
-        machine_shape=(
-            Shape.HIGH_RAM.name if shape == Shape.HIGH_RAM else Shape.STANDARD.name
-        ),
-    )
+    s = session_state_from_assign_response(name, res, variant, accelerator, shape)
 
     state.store.add(s)
     state.history.log_event(
         name,
         "session_created",
         {
-            "endpoint": endpoint,
-            "variant": variant.value,
-            "accelerator": accelerator.value,
+            "endpoint": s.endpoint,
+            "variant": s.variant,
+            "accelerator": s.accelerator,
             "machine_shape": s.machine_shape,
             "via": "run",
         },

@@ -23,13 +23,15 @@ from colab_cli.common import State
 from colab_cli.state import SessionState, StateStore
 
 
-def _assignment(endpoint, token, expires_in=3600):
+def _assignment(
+    endpoint, token, expires_in=3600, accelerator="NONE", variant=0, machine_shape=0
+):
     return ListedAssignment.model_validate(
         {
-            "accelerator": "NONE",
+            "accelerator": accelerator,
             "endpoint": endpoint,
-            "variant": 0,
-            "machineShape": 0,
+            "variant": variant,
+            "machineShape": machine_shape,
             "runtimeProxyInfo": {
                 "token": token,
                 "tokenExpiresInSeconds": expires_in,
@@ -39,13 +41,18 @@ def _assignment(endpoint, token, expires_in=3600):
     )
 
 
-def _session(expires_at):
+def _session(
+    expires_at, variant="DEFAULT", accelerator="NONE", machine_shape="STANDARD"
+):
     return SessionState(
         name="s1",
         token="old-token",
         url="https://old-url",
         endpoint="ep1",
         token_expires_at=expires_at,
+        variant=variant,
+        accelerator=accelerator,
+        machine_shape=machine_shape,
     )
 
 
@@ -123,6 +130,58 @@ def test_sync_sessions_updates_tokens(real_state):
     assert sessions["s1"].token == "new-token"
     assert real_state.store.get("s1").token == "new-token"
     assert real_state.store.get("s1").token_expires_at is not None
+
+
+def test_sync_sessions_updates_runtime_info_from_server(real_state):
+    real_state.store.add(
+        _session(
+            datetime.now(timezone.utc) + timedelta(minutes=30),
+            variant="GPU",
+            accelerator="A100",
+            machine_shape="HIGH_RAM",
+        )
+    )
+    real_state.client.list_assignments.return_value = [
+        _assignment(
+            "ep1", "new-token", accelerator="T4", variant=1, machine_shape=0
+        )
+    ]
+
+    sessions, _ = real_state.sync_sessions()
+
+    assert sessions["s1"].variant == "GPU"
+    assert sessions["s1"].accelerator == "T4"
+    assert sessions["s1"].machine_shape == "STANDARD"
+    persisted = real_state.store.get("s1")
+    assert persisted.variant == "GPU"
+    assert persisted.accelerator == "T4"
+    assert persisted.machine_shape == "STANDARD"
+
+
+def test_get_session_refresh_updates_runtime_info_from_server(real_state):
+    real_state.store.add(
+        _session(
+            None,
+            variant="DEFAULT",
+            accelerator="NONE",
+            machine_shape="STANDARD",
+        )
+    )
+    real_state.client.list_assignments.return_value = [
+        _assignment(
+            "ep1", "new-token", accelerator="T4", variant=1, machine_shape=1
+        )
+    ]
+
+    s = real_state.get_session("s1")
+
+    assert s.variant == "GPU"
+    assert s.accelerator == "T4"
+    assert s.machine_shape == "HIGH_RAM"
+    persisted = real_state.store.get("s1")
+    assert persisted.variant == "GPU"
+    assert persisted.accelerator == "T4"
+    assert persisted.machine_shape == "HIGH_RAM"
 
 
 @pytest.mark.parametrize(

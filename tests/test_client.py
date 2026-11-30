@@ -458,6 +458,30 @@ def test_post_assignment_response_parses_machine_shape(raw_shape, expected_shape
     assert res.machine_shape == expected_shape
 
 
+def test_assignment_parses_optional_runtime_info():
+    from colab_cli.client import AssignmentVariant
+
+    base = {
+        "endpoint": "ep1",
+        "runtimeProxyInfo": {
+            "token": "t1",
+            "tokenExpiresInSeconds": 3600,
+            "url": "https://backend",
+        },
+    }
+    minimal = Assignment.model_validate(base)
+    assert minimal.variant is None
+    assert minimal.accelerator is None
+    assert minimal.machine_shape is None
+
+    full = Assignment.model_validate(
+        {**base, "variant": 1, "accelerator": "T4", "machineShape": 1}
+    )
+    assert full.variant == AssignmentVariant.GPU
+    assert full.accelerator == Accelerator.T4
+    assert full.machine_shape == Shape.HIGH_RAM
+
+
 @pytest.mark.parametrize(
     "accelerator,high_mem,expected",
     [

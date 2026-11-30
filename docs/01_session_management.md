@@ -1,5 +1,6 @@
 ---
 log:
+2026-11-30: `StateStore` (`SessionState`) now records server-returned `variant`, `accelerator`, and `machineShape` from `assign` responses (`PostAssignmentResponse` and `Assignment`, shared across `colab new`, `colab run`, and `colab ssh` auto-create) and refreshes those fields from `list_assignments()` during `State.sync_sessions()` and `State.get_session()` instead of keeping only the user-requested values.
 2026-11-30: Added `-v`/`--verify` to `colab new` (and optional `machineShape` parsing to `PostAssignmentResponse`) to verify server-reported `variant`, `accelerator`, and `machineShape` against the requested runtime type, falling back to `list_assignments()` when fields are absent; stops the session and exits 1 on mismatch or verification failure.
 2026-11-23: `colab stop -s <name>` now exits 1 when the named session does not exist (or has already vanished from the backend), delegating missing-session handling to `State.get_session` (#251).
 2026-11-13: Documented `--auth {oauth2,adc}` (default `oauth2`) and required ADC `gcloud` scopes under Global Flags.
@@ -103,12 +104,12 @@ end to end; mocked timeouts alone do not establish backend compatibility.
     - `nsa`: 1 (Standard flag observed in browser traces, typically for "next-gen session architecture").
     - `variant`: Selected from the list above.
     - `accelerator`: Selected from the list above.
-- **State Persistence**: The response contains a `token` and potentially a backend URL or identifier. We will store this in a local JSON file (default `~/.config/colab-cli/sessions.json`), readable only by its owner (mode 0600).
+- **State Persistence**: The response contains a `token`, backend URL, endpoint, and server-reported runtime metadata (`variant`, `accelerator`, `machineShape`). `session_state_from_assign_response()` populates `SessionState` (and `session_created` history) from the server's values when present (falling back to the requested flags only if omitted) and persists it in a local JSON file (default `~/.config/colab-cli/sessions.json`), readable only by its owner (mode 0600).
     - Format: `{ "session_name": { "token": "...", "backend_url": "...", "hardware": "..." } }`
-- **Runtime Verification (`-v` / `--verify`)**: Checks the server-reported assignment metadata (`variant`, `accelerator`, and `machineShape`) from `PostAssignmentResponse` (falling back to `GET /tun/m/assignments` / `list_assignments()` when `machineShape` is absent or when an existing `Assignment` was recovered). If the server's runtime does not match the requested type (or cannot be confirmed), the CLI prints the mismatch to stderr, stops/unassigns the session (`reason="verification_failed"`), and exits with status 1.
+- **Runtime Verification (`-v` / `--verify`)**: Checks the server-reported assignment metadata (`variant`, `accelerator`, and `machineShape`) from `PostAssignmentResponse` or `Assignment` (falling back to `GET /tun/m/assignments` / `list_assignments()` when fields are absent, updating `StateStore` with any fetched metadata). If the server's runtime does not match the requested type (or cannot be confirmed), the CLI prints the mismatch to stderr, stops/unassigns the session (`reason="verification_failed"`), and exits with status 1.
 
 ### 2. Session Status (`colab status`)
-- **Session lines**: Local metadata per tracked session — hardware, shape, variant, IDLE/BUSY (from CLI bookkeeping), and optional last-execution detail. Syncs with `GET /tun/m/assignments` to prune stale entries.
+- **Session lines**: Local metadata per tracked session — hardware, shape, variant, IDLE/BUSY (from CLI bookkeeping), and optional last-execution detail. Syncs with `GET /tun/m/assignments` to prune stale entries and refresh proxy tokens plus server-reported `variant`, `accelerator`, and `machine_shape` in `StateStore`.
 - **Future**: Real-time VM resource usage (CPU/RAM/GPU) via a kernel diagnostic snippet is still TODO. For account-level compute-unit balance and usage rate, use `colab usage`.
 
 ### 3. Stop Session (`colab stop`)
@@ -156,8 +157,9 @@ The runtime proxy token (`runtimeProxyInfo.token`) authenticates every request t
 TDD is mandatory for all session management features.
 
 ### 1. Mock Assignment API
-- **Test Case**: Verify `colab new` correctly parses a `PostAssignmentResponse` (including optional `machineShape`) and stores it in the local `StateStore`.
-- **Test Case**: Verify `colab new -v`/`--verify` succeeds when server metadata matches (including single-shape accelerators where `--high-mem` is ignored), falls back to `list_assignments()` when `PostAssignmentResponse` lacks `machineShape` or an `Assignment` is recovered, and stops the session and exits 1 on mismatch or verification error.
+- **Test Case**: Verify `colab new` and `colab run` parse `PostAssignmentResponse` and `Assignment` (including optional `variant`, `accelerator`, and `machineShape`) and persist the server-returned runtime info in `StateStore` and history even when it differs from user flags.
+- **Test Case**: Verify `State.sync_sessions()` and `State.get_session()` token refresh update `variant`, `accelerator`, and `machine_shape` in `StateStore` from `list_assignments()`.
+- **Test Case**: Verify `colab new -v`/`--verify` succeeds when server metadata matches (including single-shape accelerators where `--high-mem` is ignored), falls back to `list_assignments()` when `PostAssignmentResponse` lacks `machineShape` or an `Assignment` lacks metadata, and stops the session and exits 1 on mismatch or verification error.
 - **Test Case**: Verify `colab stop` sends a `POST` request with the correct XSRF token to the unassign endpoint.
 - **Test Case**: Verify `colab stop -s <missing>` prints a not-found error and exits with status 1 without calling unassign.
 - **Test Case**: Verify that the path provided via `-c` is correctly passed to the authentication flow.

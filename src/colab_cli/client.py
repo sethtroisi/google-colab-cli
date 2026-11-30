@@ -220,6 +220,9 @@ class GetUnassignRequest(BaseModel):
 class Assignment(BaseModel):
     endpoint: str
     runtime_proxy_info: RuntimeProxyInfo = Field(..., alias="runtimeProxyInfo")
+    variant: Optional[AssignmentVariant] = None
+    accelerator: Optional[Accelerator] = None
+    machine_shape: Optional[Shape] = Field(default=None, alias="machineShape")
 
 
 XSSI_PREFIX = ")]}'\n"
