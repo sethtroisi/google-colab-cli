@@ -37,6 +37,29 @@ uv tool install google-colab-cli
 pip install google-colab-cli
 ```
 
+### Headless Linux, WSL2, and Containers
+
+The default `--auth oauth2` sign-in is cached in the OS keyring. A host with no keyring service (most containers, WSL2, and SSH-only servers) has nowhere to cache it, so every command asks you to sign in again. To cache the sign-in in a file instead, install the [`keyrings.alt`](https://pypi.org/project/keyrings.alt/) backends into the same environment as the CLI:
+
+```bash
+# Using uv: --with adds keyrings.alt to the CLI's isolated environment
+uv tool install --with keyrings.alt google-colab-cli
+
+# Using pip
+pip install google-colab-cli keyrings.alt
+```
+
+* **No keyring service on the host:** nothing else to configure. The file backend is picked up automatically.
+* **A keyring service that is locked** (for example a desktop machine reached over SSH, where the unlock prompt cannot be shown): select the file backend explicitly, for `colab` only:
+  ```bash
+  alias colab='PYTHON_KEYRING_BACKEND=keyrings.alt.file.PlaintextKeyring colab'
+  ```
+  Aliases do not apply inside scripts, so set the variable on the command line there. Exporting `PYTHON_KEYRING_BACKEND` for your whole shell also applies it to every other Python tool that uses `keyring`, and those fail with `No module named 'keyrings'` unless `keyrings.alt` is installed in their environment too.
+* **Storage:** the token is written **unencrypted** to `~/.local/share/python_keyring/keyring_pass.cfg`, readable only by your user (mode `0600`). `colab logout` removes it.
+* **Upgrading with uv:** use `uv tool upgrade google-colab-cli`. Both `colab update --install` and `uv tool install -U google-colab-cli` reinstall the CLI without `keyrings.alt`, so re-run the install command above after either one.
+
+Alternatively, `--auth adc` (see [Global Options](#global-options)) does not use the keyring at all.
+
 ### Google Antigravity Plugin
 
 Install the bundled [`colab-operator`](skills/colab-operator/SKILL.md) skill and [Colab MCP Server](https://github.com/googlecolab/colab-mcp) (requires [`uv`](https://docs.astral.sh/uv/)) in [Google Antigravity](https://antigravity.google):

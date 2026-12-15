@@ -1,5 +1,6 @@
 ---
 log:
+2026-12-15: Documented caching the OAuth2 token in a file with the opt-in `keyrings.alt` backends on hosts without a usable OS keyring (new "Token Storage Without a Usable OS Keyring" section here, "Headless Linux, WSL2, and Containers" in `README.md`, and a pointer in `SKILL.md`), including that `uv tool install -U` (what `colab update --install` runs) drops packages added with `--with`. No code change; `keyrings.alt` is not a declared dependency.
 2026-12-07: `run_automation` in `commands/automation.py` now propagates non-zero kernel exit statuses via `_exit_code_from_outputs` (matching `colab exec` and `colab run`) so failed `colab install`, `colab drivemount`, and `colab auth` invocations exit non-zero after cleaning up session state. `drivefs_hook` also verifies `data.get("success")` on the post-consent `dryrun="false"` response before reporting `"Credentials propagated"`, and `install`/`drivemount` embed user-supplied package specs and mount paths via `repr()`.
 2026-11-30: `_run_with_timeout` in `auth.py` now sets a `cancel_event` on timeout so keyring worker threads that unblock from `_check_linux_keyring_locked` after timing out skip stale lock warnings and abort before calling `get_password`/`set_password`/`delete_password`. Unit tests now enforce `keyring.backends.null.Keyring` (and `PYTHON_KEYRING_BACKEND`) for the entire pytest process via `pytest_configure` in `tests/conftest.py` instead of restoring the host OS keyring between tests, and timeout tests in `tests/test_auth.py` join spawned daemon threads before fixture teardown.
 2026-11-23: Added standalone version-gated update notices fetched from a movable GitHub tag (`notices_url`, defaulting to `https://raw.githubusercontent.com/googlecolab/google-colab-cli/refs/tags/notices/notices.json`) and cached as `update_notices` in `Settings`. Matching PEP 440 `affects` rules display via `announce_notices` independently of whether PyPI reports a newer version, HTTP 404 silently clears retracted notices without warning, transient errors preserve cached notices, and ANSI/control sequences are stripped.
@@ -108,6 +109,64 @@ How each provider supplies the scopes:
     401); `openid` and `cloud-platform` are mandated by `gcloud` itself
     (`gcloud auth application-default login` rejects scope lists that omit
     `cloud-platform` with `Invalid value for [--scopes]`).
+
+### Token Storage Without a Usable OS Keyring
+
+`keyring` only has a backend where an OS credential service is reachable, so
+the `oauth2` provider cannot cache its token on three kinds of Linux host:
+
+-   **No Secret Service** (most containers, WSL2, SSH-only servers): `keyring`
+    resolves to `keyring.backends.fail.Keyring`, every read and write raises
+    `NoKeyringError`, and `_run_remote_flow` runs on every command.
+-   **A locked Secret Service collection** (a desktop host reached over SSH):
+    `keyring` calls the standard `org.freedesktop.Secret.Service.Unlock`,
+    which hands back a prompt that only the daemon's own GUI prompter can
+    complete. The Secret Service API has no call that takes the password from
+    the client, so the CLI cannot unlock the collection itself; with no
+    display the prompt fails and `KeyringLocked` is raised.
+-   **`PYTHON_KEYRING_BACKEND` or `keyringrc.cfg` naming a `keyrings.alt`
+    backend**: `uv tool` environments hold only declared dependencies, so the
+    import fails with `No module named 'keyrings'` unless the package was
+    added to that environment.
+
+The documented answer for all three is the file backend from
+[`keyrings.alt`](https://pypi.org/project/keyrings.alt/), installed next to
+the CLI (`uv tool install --with keyrings.alt google-colab-cli`, or
+`pip install google-colab-cli keyrings.alt`). User-facing steps live in the
+"Headless Linux, WSL2, and Containers" section of `README.md`.
+
+-   **Backend selection**: `keyrings.alt` registers
+    `keyrings.alt.file.PlaintextKeyring` at priority 0.5. With no OS keyring
+    it is the only viable backend and is auto-detected. Where a Secret Service
+    is reachable, `ChainerBackend` puts the file backend after
+    `SecretService.Keyring`: reads fall through to the file only when the OS
+    keyring has no entry, and writes go to the OS keyring, with
+    `KeyringLocked` propagating instead of falling through. A locked host
+    therefore needs `PYTHON_KEYRING_BACKEND=keyrings.alt.file.PlaintextKeyring`,
+    which bypasses detection (and `_check_linux_keyring_locked`, which only
+    inspects a `SecretService.Keyring`).
+-   **Storage**: `~/.local/share/python_keyring/keyring_pass.cfg` (under
+    `$XDG_DATA_HOME` when set), created with mode `0600`, base64-encoded but
+    not encrypted. `colab logout` deletes the entry through the same backend.
+-   **Upgrades**: `uv tool upgrade google-colab-cli` keeps packages added with
+    `--with`. `uv tool install -U google-colab-cli`, which
+    `colab update --install` runs for uv installs, rewrites the tool's
+    requirement list and drops them. `pip install -U` leaves them in place.
+
+`keyrings.alt` is opt-in, not a declared dependency. Its weight is
+small: one pure-Python wheel (18 kB) whose only requirements,
+`jaraco.classes` and `jaraco.context`, already come with `keyring`, so the
+resolved set grows by exactly one package on Linux, macOS, and Windows. The
+cost is behavioral: because the plaintext backend is auto-detected, declaring
+it would make every install on a host without an OS keyring start writing the
+refresh token unencrypted without being asked.
+
+gnome-keyring (checked against 50.0) can be unlocked from a terminal outside
+the Secret Service API: `gnome-keyring-daemon --replace --unlock` reads the
+login password on stdin and restarts the daemon, and the D-Bus method
+`org.gnome.keyring.InternalUnsupportedGuiltRiddenInterface.UnlockWithMasterPassword`
+unlocks a collection in place. A collection created with an empty password
+unlocks through the standard call with no prompt. The CLI uses none of these.
 
 ## Approach
 
